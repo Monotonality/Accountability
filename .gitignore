@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Local tracking data, calibration zones, and snapshots (keep private!)
+data/
+*.db
+*.db-wal
+*.db-shm
+zones.json
+reference*.png
+reference*.jpg
+
+# Model weights
+*.pt
+*.onnx
+runs/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
