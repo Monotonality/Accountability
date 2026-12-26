@@ -50,9 +50,13 @@ Optional: distinguish standing/walking in the room outside both polygons:
 python scripts/track.py --preview --outside-state room_other
 ```
 
-### 4. View today's totals
+### 4. View today's totals or open the local dashboard
 ```powershell
 python scripts/track.py --summary
+
+# Minimal local web dashboard (shadcn/ui: 7-day stacked column chart, active/idle pie chart, 2x2 BANs)
+cd dashboard; npm install; npm run build; cd ..
+python scripts/dashboard.py
 ```
 
 ## Tuning Tips (Windows + Logitech)

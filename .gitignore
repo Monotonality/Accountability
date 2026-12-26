@@ -20,6 +20,11 @@ reference*.jpg
 *.onnx
 runs/
 
+# Node / Dashboard build
+dashboard/node_modules/
+dashboard/dist/
+*.tsbuildinfo
+
 # OS / Editors
 .DS_Store
 Thumbs.db

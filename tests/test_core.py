@@ -117,9 +117,47 @@ class DatabaseTests(unittest.TestCase):
                     confidence=0.91,
                     anchor=(0.25, 0.45),
                 )
-                totals = db.get_daily_totals(t0.date())
+                local_day = t0.astimezone().date()
+                totals = db.get_daily_totals(local_day)
                 self.assertAlmostEqual(totals["active"], 1800.0)
                 self.assertAlmostEqual(totals["idle"], 900.0)
+
+    def test_relabel_delete_and_trends(self) -> None:
+        local_tz = datetime.now().astimezone().tzinfo
+        day = datetime(2026, 12, 25, 12, 0, 0, tzinfo=local_tz)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            with AccountabilityDB(db_path) as db:
+                sid1 = db.start_session("active", day)
+                sid2 = db.start_session("away", day + timedelta(minutes=20))
+                db.close_open_sessions(day + timedelta(minutes=30))
+
+                self.assertTrue(db.update_session_state(sid2, "idle"))
+                sessions = db.get_sessions_for_day(day.date())
+                self.assertEqual(sessions[1]["state"], "idle")
+                self.assertEqual(sessions[1]["source"], "manual")
+
+                trends = db.get_range_totals(days=3, end_day=day.date())
+                self.assertEqual(len(trends), 3)
+                self.assertAlmostEqual(trends[-1]["totals"]["active"], 1200.0)
+                self.assertAlmostEqual(trends[-1]["totals"]["idle"], 600.0)
+
+                self.assertTrue(db.delete_session(sid1))
+                self.assertFalse(db.delete_session(sid1))
+                self.assertEqual(len(db.get_sessions_for_day(day.date())), 1)
+
+    def test_midnight_clipping(self) -> None:
+        local_tz = datetime.now().astimezone().tzinfo
+        late = datetime(2026, 12, 25, 23, 30, 0, tzinfo=local_tz)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            with AccountabilityDB(db_path) as db:
+                db.start_session("idle", late)
+                db.close_open_sessions(late + timedelta(hours=1))
+                d1 = db.get_daily_totals(late.date())
+                d2 = db.get_daily_totals((late + timedelta(days=1)).date())
+                self.assertAlmostEqual(d1["idle"], 1800.0)
+                self.assertAlmostEqual(d2["idle"], 1800.0)
 
 
 class OccupancyTests(unittest.TestCase):

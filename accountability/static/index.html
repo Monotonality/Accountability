@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Accountability</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --surface: #121821;
+      --surface-2: #171f2b;
+      --border: #243041;
+      --text: #e6edf5;
+      --muted: #8b9bb0;
+      --active: #38bdf8;
+      --idle: #f59e0b;
+      --away: #64748b;
+      --radius: 16px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .dashboard {
+      flex: 1;
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      grid-template-rows: minmax(290px, 1.05fr) minmax(260px, 0.95fr);
+      gap: 20px;
+    }
+
+    .bottom-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      min-height: 0;
+    }
+
+    @media (max-width: 860px) {
+      .dashboard {
+        grid-template-rows: auto auto;
+      }
+      .bottom-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Top stacked column chart */
+    .chart-wrap {
+      flex: 1;
+      min-height: 220px;
+      position: relative;
+    }
+
+    .chart-wrap svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Bottom-left pie chart */
+    .pie-body {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 32px;
+      flex-wrap: wrap;
+      min-height: 0;
+    }
+
+    .pie-svg {
+      width: 210px;
+      height: 210px;
+      flex-shrink: 0;
+    }
+
+    .pie-legend {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 140px;
+    }
+
+    .pie-stat {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pie-stat-text {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pie-stat-name {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .pie-stat-val {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+
+    .pie-stat-sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Bottom-right 2x2 BAN grid */
+    .ban-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 16px;
+      min-height: 0;
+    }
+
+    .ban {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .ban::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: var(--accent, var(--border));
+    }
+
+    .ban-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .ban-value {
+      font-size: clamp(28px, 3.2vw, 44px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .ban-total { --accent: #e6edf5; }
+    .ban-active { --accent: var(--active); }
+    .ban-idle { --accent: var(--idle); }
+    .ban-away { --accent: var(--away); }
+
+    .tooltip {
+      position: fixed;
+      pointer-events: none;
+      background: #090d12;
+      border: 1px solid #334155;
+      color: var(--text);
+      padding: 8px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 1.45;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      transition: opacity 0.1s;
+      z-index: 50;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .slice, .col-seg {
+      transition: filter 0.12s;
+      cursor: default;
+    }
+    .slice:hover, .col-seg:hover {
+      filter: brightness(1.16);
+    }
+  </style>
+</head>
+<body>
+  <main class="dashboard">
+    <!-- Top: 7-day stacked column chart -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">Last 7 Days</h2>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch" style="background: var(--active)"></span>Active</span>
+          <span class="legend-item"><span class="swatch" style="background: var(--idle)"></span>Idle</span>
+          <span class="legend-item"><span class="swatch" style="background: var(--away)"></span>Away</span>
+        </div>
+      </div>
+      <div id="columnChart" class="chart-wrap"></div>
+    </section>
+
+    <!-- Bottom row: Pie (left) + 2x2 BANs (right) -->
+    <section class="bottom-row">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Active vs Idle</h2>
+        </div>
+        <div class="pie-body">
+          <svg id="pieChart" class="pie-svg" viewBox="-110 -110 220 220" aria-label="Active vs Idle breakdown"></svg>
+          <div class="pie-legend">
+            <div class="pie-stat">
+              <span class="swatch" style="background: var(--active); width: 12px; height: 12px;"></span>
+              <div class="pie-stat-text">
+                <span class="pie-stat-name">Active</span>
+                <span class="pie-stat-val" id="pieActivePct">0%</span>
+                <span class="pie-stat-sub" id="pieActiveTime">0m</span>
+              </div>
+            </div>
+            <div class="pie-stat">
+              <span class="swatch" style="background: var(--idle); width: 12px; height: 12px;"></span>
+              <div class="pie-stat-text">
+                <span class="pie-stat-name">Idle</span>
+                <span class="pie-stat-val" id="pieIdlePct">0%</span>
+                <span class="pie-stat-sub" id="pieIdleTime">0m</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ban-grid">
+        <div class="ban ban-total">
+          <div class="ban-label">Total Tracked</div>
+          <div class="ban-value" id="banTotal">—</div>
+        </div>
+        <div class="ban ban-active">
+          <div class="ban-label">Active</div>
+          <div class="ban-value" id="banActive">—</div>
+        </div>
+        <div class="ban ban-idle">
+          <div class="ban-label">Idle</div>
+          <div class="ban-value" id="banIdle">—</div>
+        </div>
+        <div class="ban ban-away">
+          <div class="ban-label">Away</div>
+          <div class="ban-value" id="banAway">—</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip"></div>
+
+  <script>
+    const COLORS = {
+      active: getComputedStyle(document.documentElement).getPropertyValue('--active').trim(),
+      idle: getComputedStyle(document.documentElement).getPropertyValue('--idle').trim(),
+      away: getComputedStyle(document.documentElement).getPropertyValue('--away').trim(),
+    };
+
+    const tooltip = document.getElementById('tooltip');
+    function showTip(e, html) {
+      tooltip.innerHTML = html;
+      tooltip.style.opacity = '1';
+      moveTip(e);
+    }
+    function moveTip(e) {
+      const x = Math.min(window.innerWidth - tooltip.offsetWidth - 12, e.clientX + 12);
+      const y = Math.max(12, e.clientY - tooltip.offsetHeight - 10);
+      tooltip.style.left = `${x}px`;
+      tooltip.style.top = `${y}px`;
+    }
+    function hideTip() {
+      tooltip.style.opacity = '0';
+    }
+
+    function fmtBAN(seconds) {
+      const total = Math.max(0, Math.round(seconds || 0));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+      if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+      return `${s}s`;
+    }
+
+    function fmtAxis(seconds) {
+      if (seconds >= 3600) {
+        const hrs = seconds / 3600;
+        return Number.isInteger(hrs) ? `${hrs}h` : `${hrs.toFixed(1)}h`;
+      }
+      if (seconds >= 60) {
+        return `${Math.round(seconds / 60)}m`;
+      }
+      return `${Math.round(seconds)}s`;
+    }
+
+    function niceMax(rawSeconds) {
+      if (rawSeconds <= 0) return 3600;
+      const steps = [300, 600, 900, 1800, 3600, 7200, 14400, 21600, 28800, 43200, 57600, 86400];
+      for (const s of steps) {
+        if (rawSeconds <= s) return s;
+      }
+      return Math.ceil(rawSeconds / 14400) * 14400;
+    }
+
+    function fmtDayLabel(iso) {
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      const weekday = dt.toLocaleDateString([], { weekday: 'short' });
+      return `${weekday} ${m}/${d}`;
+    }
+
+    function svgEl(tag, attrs = {}) {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      return el;
+    }
+
+    function renderColumnChart(series) {
+      const container = document.getElementById('columnChart');
+      container.innerHTML = '';
+
+      const W = 1000;
+      const H = 260;
+      const pad = { top: 14, right: 20, bottom: 38, left: 56 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMid meet' });
+
+      const rawMax = Math.max(
+        0,
+        ...series.map(d => (d.totals.active || 0) + (d.totals.idle || 0) + (d.totals.away || 0))
+      );
+      const yMax = niceMax(rawMax);
+      const ticks = 4;
+
+      for (let i = 0; i <= ticks; i++) {
+        const val = (yMax * i) / ticks;
+        const y = pad.top + plotH - (plotH * i) / ticks;
+        svg.appendChild(svgEl('line', {
+          x1: pad.left,
+          y1: y,
+          x2: W - pad.right,
+          y2: y,
+          stroke: i === 0 ? '#334155' : '#1e293b',
+          'stroke-width': 1,
+        }));
+        const label = svgEl('text', {
+          x: pad.left - 10,
+          y: y + 4,
+          'text-anchor': 'end',
+          fill: '#8b9bb0',
+          'font-size': 12,
+        });
+        label.textContent = fmtAxis(val);
+        svg.appendChild(label);
+      }
+
+      const n = Math.max(1, series.length);
+      const slotW = plotW / n;
+      const barW = Math.min(78, slotW * 0.56);
+      const stackOrder = ['active', 'idle', 'away'];
+
+      series.forEach((day, idx) => {
+        const cx = pad.left + slotW * (idx + 0.5);
+        const x = cx - barW / 2;
+        let currentTop = pad.top + plotH;
+        const total = stackOrder.reduce((acc, k) => acc + (day.totals[k] || 0), 0);
+
+        const tipHtml = [
+          `<strong>${day.date}</strong> · ${fmtBAN(total)}`,
+          `Active: ${fmtBAN(day.totals.active || 0)}`,
+          `Idle: ${fmtBAN(day.totals.idle || 0)}`,
+          `Away: ${fmtBAN(day.totals.away || 0)}`,
+        ].join('<br>');
+
+        stackOrder.forEach(key => {
+          const val = day.totals[key] || 0;
+          if (val <= 0) return;
+          const h = (val / yMax) * plotH;
+          const y = currentTop - h;
+          const rect = svgEl('rect', {
+            x,
+            y,
+            width: barW,
+            height: Math.max(2, h),
+            fill: COLORS[key],
+            class: 'col-seg',
+          });
+          rect.addEventListener('mouseenter', e => showTip(e, tipHtml));
+          rect.addEventListener('mousemove', moveTip);
+          rect.addEventListener('mouseleave', hideTip);
+          svg.appendChild(rect);
+          currentTop = y;
+        });
+
+        // Hover target for empty days / full column
+        const hit = svgEl('rect', {
+          x,
+          y: pad.top,
+          width: barW,
+          height: plotH,
+          fill: 'transparent',
+        });
+        hit.addEventListener('mouseenter', e => showTip(e, tipHtml));
+        hit.addEventListener('mousemove', moveTip);
+        hit.addEventListener('mouseleave', hideTip);
+        if (total === 0) svg.appendChild(hit);
+
+        const dayLabel = svgEl('text', {
+          x: cx,
+          y: H - 12,
+          'text-anchor': 'middle',
+          fill: idx === series.length - 1 ? '#e6edf5' : '#8b9bb0',
+          'font-size': 12.5,
+          'font-weight': idx === series.length - 1 ? 600 : 400,
+        });
+        dayLabel.textContent = fmtDayLabel(day.date);
+        svg.appendChild(dayLabel);
+      });
+
+      container.appendChild(svg);
+    }
+
+    function pieSlicePath(r, startAngle, endAngle) {
+      const x1 = r * Math.cos(startAngle);
+      const y1 = r * Math.sin(startAngle);
+      const x2 = r * Math.cos(endAngle);
+      const y2 = r * Math.sin(endAngle);
+      const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
+      return `M 0 0 L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+    }
+
+    function renderPieChart(activeS, idleS) {
+      const svg = document.getElementById('pieChart');
+      svg.innerHTML = '';
+
+      const sum = activeS + idleS;
+      const r = 98;
+
+      if (sum <= 0) {
+        svg.appendChild(svgEl('circle', { cx: 0, cy: 0, r, fill: '#1e293b', stroke: '#334155', 'stroke-width': 1 }));
+        const emptyText = svgEl('text', { x: 0, y: 5, 'text-anchor': 'middle', fill: '#8b9bb0', 'font-size': 13 });
+        emptyText.textContent = 'No data';
+        svg.appendChild(emptyText);
+        document.getElementById('pieActivePct').textContent = '0%';
+        document.getElementById('pieIdlePct').textContent = '0%';
+        document.getElementById('pieActiveTime').textContent = '0s';
+        document.getElementById('pieIdleTime').textContent = '0s';
+        return;
+      }
+
+      const activePct = (activeS / sum) * 100;
+      const idlePct = (idleS / sum) * 100;
+
+      document.getElementById('pieActivePct').textContent = `${activePct.toFixed(1)}%`;
+      document.getElementById('pieIdlePct').textContent = `${idlePct.toFixed(1)}%`;
+      document.getElementById('pieActiveTime').textContent = fmtBAN(activeS);
+      document.getElementById('pieIdleTime').textContent = fmtBAN(idleS);
+
+      const slices = [
+        { key: 'active', label: 'Active', val: activeS, pct: activePct },
+        { key: 'idle', label: 'Idle', val: idleS, pct: idlePct },
+      ].filter(s => s.val > 0);
+
+      if (slices.length === 1) {
+        const s = slices[0];
+        const circle = svgEl('circle', { cx: 0, cy: 0, r, fill: COLORS[s.key], class: 'slice' });
+        const tip = `<strong>${s.label}</strong>: ${fmtBAN(s.val)} (${s.pct.toFixed(1)}%)`;
+        circle.addEventListener('mouseenter', e => showTip(e, tip));
+        circle.addEventListener('mousemove', moveTip);
+        circle.addEventListener('mouseleave', hideTip);
+        svg.appendChild(circle);
+        return;
+      }
+
+      let angle = -Math.PI / 2;
+      for (const s of slices) {
+        const span = (s.val / sum) * Math.PI * 2;
+        const path = svgEl('path', {
+          d: pieSlicePath(r, angle, angle + span),
+          fill: COLORS[s.key],
+          stroke: '#121821',
+          'stroke-width': 2,
+          class: 'slice',
+        });
+        const tip = `<strong>${s.label}</strong>: ${fmtBAN(s.val)} (${s.pct.toFixed(1)}%)`;
+        path.addEventListener('mouseenter', e => showTip(e, tip));
+        path.addEventListener('mousemove', moveTip);
+        path.addEventListener('mouseleave', hideTip);
+        svg.appendChild(path);
+        angle += span;
+      }
+    }
+
+    function renderBANs(totals) {
+      const activeS = totals.active || 0;
+      const idleS = totals.idle || 0;
+      const awayS = totals.away || 0;
+      const totalS = activeS + idleS + awayS + (totals.room_other || 0);
+
+      document.getElementById('banTotal').textContent = fmtBAN(totalS);
+      document.getElementById('banActive').textContent = fmtBAN(activeS);
+      document.getElementById('banIdle').textContent = fmtBAN(idleS);
+      document.getElementById('banAway').textContent = fmtBAN(awayS);
+    }
+
+    async function loadAll() {
+      const [dayRes, trendRes] = await Promise.all([
+        fetch('/api/day'),
+        fetch('/api/trends?days=7'),
+      ]);
+      const dayData = await dayRes.json();
+      const trendData = await trendRes.json();
+
+      renderColumnChart(trendData.series);
+      renderPieChart(dayData.totals.active || 0, dayData.totals.idle || 0);
+      renderBANs(dayData.totals);
+    }
+
+    loadAll();
+    setInterval(loadAll, 10000);
+  </script>
+</body>
+</html>
