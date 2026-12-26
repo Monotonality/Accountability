@@ -20,6 +20,12 @@ pip install -r requirements.txt
 
 ## Usage
 
+### Quick start (headless tracker + dashboard in one command)
+```powershell
+python scripts/run.py
+```
+Starts the headless webcam tracker and serves/opens the local dashboard at `http://127.0.0.1:8765`. Press `Ctrl+C` once to stop both cleanly and save the active session.
+
 ### 1. Find your Logitech webcam index
 ```powershell
 python scripts/list_cameras.py

@@ -172,6 +172,177 @@ def draw_preview(
     return canvas
 
 
+def run_tracker(
+    *,
+    zones_path: Path = DEFAULT_ZONES_PATH,
+    db_path: Path = DEFAULT_DB_PATH,
+    camera: int | None = None,
+    backend: str = "auto",
+    interval: float = 3.0,
+    confirm_count: int = 3,
+    outside_state: str | None = None,
+    idle_conf: float | None = None,
+    crop_zones_spec: str = "idle",
+    reference_path: Path = DEFAULT_REF_PATH,
+    idle_occ_threshold: float = 0.18,
+    model_name: str = "yolo11n.pt",
+    imgsz: int = 640,
+    preview: bool = False,
+    log_observations: bool = False,
+) -> None:
+    """Run the webcam zone tracker loop until interrupted."""
+    config = ZoneConfig.load(zones_path)
+    if outside_state is not None:
+        config.outside_state = outside_state
+    if idle_conf is not None:
+        config.confidence_thresholds["idle"] = idle_conf
+
+    for a, b, frac in zones_overlap_warning(config.zones):
+        if frac >= 0.08:
+            print(
+                f"[WARN] Zones '{a}' and '{b}' overlap by ~{frac * 100:.0f}% of the smaller zone. "
+                "Consider tightening them with calibrate.py if classifications bounce."
+            )
+
+    crop_zones = [z.strip() for z in crop_zones_spec.split(",") if z.strip() and z.strip() in config.zones]
+    idle_ref: ZoneOccupancyRef | None = None
+    if "idle" in config.zones:
+        idle_ref = ZoneOccupancyRef.from_file(reference_path, config.zones["idle"])
+        if idle_ref is not None:
+            print(f"Loaded empty-idle occupancy reference from {reference_path} (thr={idle_occ_threshold:.2f}).")
+
+    camera_index = camera if camera is not None else config.camera_index
+    debouncer = StateDebouncer(confirm_count=confirm_count)
+    detector = PersonDetector(model_name=model_name, imgsz=imgsz)
+
+    # Display boxes slightly below the active threshold in preview so tuning is easy.
+    detect_floor = max(0.05, min(config.min_confidence, 0.10)) if preview else config.min_confidence
+
+    win_name = "Accountability - Zone Tracker"
+    if preview:
+        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+
+    print(
+        f"Tracking zones {list(config.zones.keys())} (outside='{config.outside_state}', "
+        f"crop={crop_zones or 'none'}, model={model_name}) every {interval:.1f}s "
+        f"(confirm={confirm_count}). Press Ctrl+C to stop."
+    )
+
+    try:
+        with AccountabilityDB(db_path) as db, Camera(
+            index=camera_index,
+            backend=backend,
+            width=config.resolution[0],
+            height=config.resolution[1],
+        ) as cam:
+            print(f"Opened camera {camera_index} via {cam.backend_name} at {cam.resolution[0]}x{cam.resolution[1]}.")
+            closed_stale = db.close_open_sessions(datetime.now().astimezone())
+            if closed_stale:
+                print(f"Closed {closed_stale} stale session(s) from a previous run.")
+
+            try:
+                while True:
+                    loop_start = time.monotonic()
+                    now = datetime.now().astimezone()
+
+                    frame = cam.read(flush_frames=1 if interval >= 1.0 else 0)
+                    detections = detector.detect(frame, min_confidence=detect_floor)
+
+                    # Zoomed ROI pass improves detection for horizontal/blanketed people far from center.
+                    for zone_name in crop_zones:
+                        roi_box = polygon_bbox(config.zones[zone_name], pad=0.06)
+                        roi_dets = detector.detect(frame, min_confidence=detect_floor, roi=roi_box)
+                        detections = merge_detections(detections, roi_dets)
+
+                    raw_state, winning_det = classify_frame(detections, config)
+                    raw_source = "yolo" if winning_det is not None else "none"
+
+                    idle_occ: float | None = None
+                    if idle_ref is not None:
+                        idle_occ = idle_ref.change_score(frame)
+                        if (
+                            raw_state == config.outside_state
+                            and idle_occ >= idle_occ_threshold
+                        ):
+                            raw_state = "idle"
+                            raw_source = f"occ:{idle_occ:.2f}"
+
+                    transition = debouncer.update(raw_state, now)
+
+                    if transition is not None:
+                        db.start_session(transition.new_state, now)
+                        stamp = now.strftime("%H:%M:%S")
+                        if transition.previous_state is None:
+                            print(f"[{stamp}] started -> {transition.new_state} [{raw_source}]")
+                        else:
+                            prev_dur = (
+                                format_duration((now - transition.previous_started_at).total_seconds())
+                                if transition.previous_started_at
+                                else "?"
+                            )
+                            print(
+                                f"[{stamp}] {transition.previous_state} -> {transition.new_state} "
+                                f"[{raw_source}] (prev lasted {prev_dur})"
+                            )
+
+                    if log_observations:
+                        db.log_observation(
+                            ts=now,
+                            raw_state=raw_state,
+                            confirmed_state=debouncer.current_state or raw_state,
+                            confidence=winning_det.confidence if winning_det else idle_occ,
+                            anchor=winning_det.anchor if winning_det else None,
+                        )
+
+                    if preview:
+                        preview_img = draw_preview(
+                            frame,
+                            config,
+                            detections,
+                            winning_det,
+                            raw_state,
+                            raw_source,
+                            idle_occ,
+                            idle_occ_threshold,
+                            debouncer,
+                            now,
+                        )
+                        cv2.imshow(win_name, preview_img)
+                        key = cv2.waitKey(1) & 0xFF
+                        if key in (ord("q"), 27):
+                            break
+                        if key == ord("e") and "idle" in config.zones:
+                            reference_path.parent.mkdir(parents=True, exist_ok=True)
+                            cv2.imwrite(str(reference_path), frame)
+                            idle_ref = ZoneOccupancyRef(frame, config.zones["idle"])
+                            print(f"Saved empty-idle reference to {reference_path}")
+
+                    elapsed = time.monotonic() - loop_start
+                    remaining = max(0.0, interval - elapsed)
+                    if preview:
+                        deadline = time.monotonic() + remaining
+                        while time.monotonic() < deadline:
+                            key = cv2.waitKey(50) & 0xFF
+                            if key in (ord("q"), 27):
+                                raise KeyboardInterrupt
+                            if key == ord("e") and "idle" in config.zones:
+                                reference_path.parent.mkdir(parents=True, exist_ok=True)
+                                cv2.imwrite(str(reference_path), frame)
+                                idle_ref = ZoneOccupancyRef(frame, config.zones["idle"])
+                                print(f"Saved empty-idle reference to {reference_path}")
+                                break
+                    elif remaining > 0:
+                        time.sleep(remaining)
+            except KeyboardInterrupt:
+                print("\nStopping tracker...")
+            finally:
+                db.close_open_sessions(datetime.now().astimezone())
+                print_daily_summary(db)
+    finally:
+        if preview:
+            cv2.destroyAllWindows()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Track active/idle/away time using a fixed webcam.")
     parser.add_argument("--zones", type=Path, default=DEFAULT_ZONES_PATH, help="Path to zones JSON.")
@@ -238,156 +409,23 @@ def main() -> None:
             print_daily_summary(db)
         return
 
-    config = ZoneConfig.load(args.zones)
-    if args.outside_state is not None:
-        config.outside_state = args.outside_state
-    if args.idle_conf is not None:
-        config.confidence_thresholds["idle"] = args.idle_conf
-
-    for a, b, frac in zones_overlap_warning(config.zones):
-        if frac >= 0.08:
-            print(
-                f"[WARN] Zones '{a}' and '{b}' overlap by ~{frac * 100:.0f}% of the smaller zone. "
-                "Consider tightening them with calibrate.py if classifications bounce."
-            )
-
-    crop_zones = [z.strip() for z in args.crop_zones.split(",") if z.strip() and z.strip() in config.zones]
-    idle_ref: ZoneOccupancyRef | None = None
-    if "idle" in config.zones:
-        idle_ref = ZoneOccupancyRef.from_file(args.reference, config.zones["idle"])
-        if idle_ref is not None:
-            print(f"Loaded empty-idle occupancy reference from {args.reference} (thr={args.idle_occ_threshold:.2f}).")
-
-    camera_index = args.camera if args.camera is not None else config.camera_index
-    debouncer = StateDebouncer(confirm_count=args.confirm_count)
-    detector = PersonDetector(model_name=args.model, imgsz=args.imgsz)
-
-    # Display boxes slightly below the active threshold in preview so tuning is easy.
-    detect_floor = max(0.05, min(config.min_confidence, 0.10)) if args.preview else config.min_confidence
-
-    win_name = "Accountability - Zone Tracker"
-    if args.preview:
-        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-
-    print(
-        f"Tracking zones {list(config.zones.keys())} (outside='{config.outside_state}', "
-        f"crop={crop_zones or 'none'}, model={args.model}) every {args.interval:.1f}s "
-        f"(confirm={args.confirm_count}). Press Ctrl+C to stop."
+    run_tracker(
+        zones_path=args.zones,
+        db_path=args.db,
+        camera=args.camera,
+        backend=args.backend,
+        interval=args.interval,
+        confirm_count=args.confirm_count,
+        outside_state=args.outside_state,
+        idle_conf=args.idle_conf,
+        crop_zones_spec=args.crop_zones,
+        reference_path=args.reference,
+        idle_occ_threshold=args.idle_occ_threshold,
+        model_name=args.model,
+        imgsz=args.imgsz,
+        preview=args.preview,
+        log_observations=args.log_observations,
     )
-
-    try:
-        with AccountabilityDB(args.db) as db, Camera(
-            index=camera_index,
-            backend=args.backend,
-            width=config.resolution[0],
-            height=config.resolution[1],
-        ) as cam:
-            print(f"Opened camera {camera_index} via {cam.backend_name} at {cam.resolution[0]}x{cam.resolution[1]}.")
-            closed_stale = db.close_open_sessions(datetime.now().astimezone())
-            if closed_stale:
-                print(f"Closed {closed_stale} stale session(s) from a previous run.")
-
-            try:
-                while True:
-                    loop_start = time.monotonic()
-                    now = datetime.now().astimezone()
-
-                    frame = cam.read(flush_frames=1 if args.interval >= 1.0 else 0)
-                    detections = detector.detect(frame, min_confidence=detect_floor)
-
-                    # Zoomed ROI pass improves detection for horizontal/blanketed people far from center.
-                    for zone_name in crop_zones:
-                        roi_box = polygon_bbox(config.zones[zone_name], pad=0.06)
-                        roi_dets = detector.detect(frame, min_confidence=detect_floor, roi=roi_box)
-                        detections = merge_detections(detections, roi_dets)
-
-                    raw_state, winning_det = classify_frame(detections, config)
-                    raw_source = "yolo" if winning_det is not None else "none"
-
-                    idle_occ: float | None = None
-                    if idle_ref is not None:
-                        idle_occ = idle_ref.change_score(frame)
-                        if (
-                            raw_state == config.outside_state
-                            and idle_occ >= args.idle_occ_threshold
-                        ):
-                            raw_state = "idle"
-                            raw_source = f"occ:{idle_occ:.2f}"
-
-                    transition = debouncer.update(raw_state, now)
-
-                    if transition is not None:
-                        db.start_session(transition.new_state, now)
-                        stamp = now.strftime("%H:%M:%S")
-                        if transition.previous_state is None:
-                            print(f"[{stamp}] started -> {transition.new_state} [{raw_source}]")
-                        else:
-                            prev_dur = (
-                                format_duration((now - transition.previous_started_at).total_seconds())
-                                if transition.previous_started_at
-                                else "?"
-                            )
-                            print(
-                                f"[{stamp}] {transition.previous_state} -> {transition.new_state} "
-                                f"[{raw_source}] (prev lasted {prev_dur})"
-                            )
-
-                    if args.log_observations:
-                        db.log_observation(
-                            ts=now,
-                            raw_state=raw_state,
-                            confirmed_state=debouncer.current_state or raw_state,
-                            confidence=winning_det.confidence if winning_det else idle_occ,
-                            anchor=winning_det.anchor if winning_det else None,
-                        )
-
-                    if args.preview:
-                        preview = draw_preview(
-                            frame,
-                            config,
-                            detections,
-                            winning_det,
-                            raw_state,
-                            raw_source,
-                            idle_occ,
-                            args.idle_occ_threshold,
-                            debouncer,
-                            now,
-                        )
-                        cv2.imshow(win_name, preview)
-                        key = cv2.waitKey(1) & 0xFF
-                        if key in (ord("q"), 27):
-                            break
-                        if key == ord("e") and "idle" in config.zones:
-                            args.reference.parent.mkdir(parents=True, exist_ok=True)
-                            cv2.imwrite(str(args.reference), frame)
-                            idle_ref = ZoneOccupancyRef(frame, config.zones["idle"])
-                            print(f"Saved empty-idle reference to {args.reference}")
-
-                    elapsed = time.monotonic() - loop_start
-                    remaining = max(0.0, args.interval - elapsed)
-                    if args.preview:
-                        deadline = time.monotonic() + remaining
-                        while time.monotonic() < deadline:
-                            key = cv2.waitKey(50) & 0xFF
-                            if key in (ord("q"), 27):
-                                raise KeyboardInterrupt
-                            if key == ord("e") and "idle" in config.zones:
-                                args.reference.parent.mkdir(parents=True, exist_ok=True)
-                                cv2.imwrite(str(args.reference), frame)
-                                idle_ref = ZoneOccupancyRef(frame, config.zones["idle"])
-                                print(f"Saved empty-idle reference to {args.reference}")
-                                break
-                    elif remaining > 0:
-                        time.sleep(remaining)
-            except KeyboardInterrupt:
-                print("\nStopping tracker...")
-            finally:
-                db.close_open_sessions(datetime.now().astimezone())
-                print_daily_summary(db)
-    finally:
-        if args.preview:
-            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
