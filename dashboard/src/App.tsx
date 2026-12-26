@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { Layers, RotateCcw, Video, VideoOff, X } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, XAxis, YAxis } from "recharts"
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -20,6 +21,7 @@ interface DayResponse {
     duration_s: number
     source: string
   } | null
+  preview_available?: boolean
 }
 
 interface TrendEntry {
@@ -119,10 +121,182 @@ function DurationParts({ seconds, loaded }: { seconds: number; loaded: boolean }
   )
 }
 
+const OVERLAY_STORAGE_KEY = "accountability.previewOverlays"
+
+function MjpegStreamImage({
+  src,
+  alt,
+  onLoad,
+  onError,
+  visible,
+}: {
+  src: string
+  alt: string
+  onLoad: () => void
+  onError: () => void
+  visible: boolean
+}) {
+  const imgRef = useRef<HTMLImageElement | null>(null)
+
+  useEffect(() => {
+    const img = imgRef.current
+    return () => {
+      // Abort the MJPEG HTTP connection immediately when this image unmounts.
+      if (img) {
+        img.src = ""
+      }
+    }
+  }, [])
+
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt={alt}
+      onLoad={onLoad}
+      onError={onError}
+      className={`h-full w-full object-contain transition-opacity duration-150 ${
+        visible ? "opacity-100" : "opacity-0"
+      }`}
+    />
+  )
+}
+
+function CameraPreviewCard({
+  showOverlays,
+  onToggleOverlays,
+  onClose,
+}: {
+  showOverlays: boolean
+  onToggleOverlays: () => void
+  onClose: () => void
+}) {
+  const [retryToken, setRetryToken] = useState(0)
+  const [loaded, setLoaded] = useState(false)
+  const [errored, setErrored] = useState(false)
+
+  const streamUrl = `/api/preview/stream?overlay=${showOverlays ? 1 : 0}&r=${retryToken}`
+
+  useEffect(() => {
+    setLoaded(false)
+    setErrored(false)
+  }, [streamUrl])
+
+  return (
+    <Card
+      role="region"
+      aria-label="Live camera preview"
+      className="h-full min-h-0 min-w-0 overflow-hidden"
+    >
+      <CardHeader className="shrink-0 items-center pb-2.5">
+        <div className="flex items-center gap-2">
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{
+              backgroundColor: errored
+                ? "var(--destructive)"
+                : loaded
+                  ? "var(--chart-1)"
+                  : "var(--muted-foreground)",
+            }}
+          />
+          <CardTitle>Camera</CardTitle>
+          <span className="text-xs text-muted-foreground tabular-nums">15 fps</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleOverlays}
+            aria-pressed={showOverlays}
+            title={showOverlays ? "Hide zone & detection overlays" : "Show zone & detection overlays"}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+              showOverlays
+                ? "bg-primary/15 text-primary ring-1 ring-primary/40"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+            }`}
+          >
+            <Layers className="h-3 w-3" />
+            Overlays
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close camera preview"
+            title="Close camera preview"
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </CardHeader>
+
+      <CardContent className="min-h-0 flex-1 pt-0 pb-4">
+        <div className="relative h-full w-full overflow-hidden rounded-md bg-black">
+          <MjpegStreamImage
+            key={streamUrl}
+            src={streamUrl}
+            alt={showOverlays ? "Live camera feed with detection overlays" : "Live camera feed"}
+            onLoad={() => {
+              setLoaded(true)
+              setErrored(false)
+            }}
+            onError={() => {
+              setLoaded(false)
+              setErrored(true)
+            }}
+            visible={loaded && !errored}
+          />
+
+          {!loaded && !errored && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
+              Connecting…
+            </div>
+          )}
+
+          {errored && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+              <span>Preview unavailable</span>
+              <button
+                type="button"
+                onClick={() => setRetryToken((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 rounded border border-border bg-secondary px-2.5 py-1 text-[11px] text-foreground transition-colors hover:bg-muted cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 export default function App() {
   const [day, setDay] = useState<DayResponse | null>(null)
   const [trends, setTrends] = useState<TrendEntry[]>([])
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [showOverlays, setShowOverlays] = useState(() => {
+    try {
+      return window.localStorage.getItem(OVERLAY_STORAGE_KEY) === "1"
+    } catch {
+      return false
+    }
+  })
+
+  const toggleOverlays = () => {
+    setShowOverlays((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(OVERLAY_STORAGE_KEY, next ? "1" : "0")
+      } catch {
+        // Ignore storage restrictions.
+      }
+      return next
+    })
+  }
 
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 1000)
@@ -258,13 +432,35 @@ export default function App() {
             </span>
           )}
         </div>
-        <span className="text-xs text-muted-foreground tabular-nums">
-          {formatTodayHeader(day?.date)}
-        </span>
+        <div className="flex items-center gap-3">
+          {day?.preview_available && (
+            <button
+              type="button"
+              onClick={() => setCameraOpen((open) => !open)}
+              aria-pressed={cameraOpen}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                cameraOpen
+                  ? "border-primary/40 bg-primary/15 text-primary"
+                  : "border-border bg-secondary/60 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              {cameraOpen ? <VideoOff className="h-3 w-3" /> : <Video className="h-3 w-3" />}
+              Camera
+            </button>
+          )}
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {formatTodayHeader(day?.date)}
+          </span>
+        </div>
       </header>
 
-      {/* Top band: 7-day stacked column chart */}
-      <Card className="min-h-0 flex-[1.15]">
+      {/* Top band: 7-day stacked column chart (+ collapsible camera preview) */}
+      <div
+        className={`grid min-h-0 flex-[1.15] gap-3 sm:gap-4 ${
+          cameraOpen && day?.preview_available ? "grid-cols-2" : "grid-cols-1"
+        }`}
+      >
+      <Card className="h-full min-h-0 min-w-0">
         <CardHeader className="shrink-0">
           <div className="flex items-baseline gap-2.5">
             <CardTitle>Last 7 days</CardTitle>
@@ -329,6 +525,15 @@ export default function App() {
           </ChartContainer>
         </CardContent>
       </Card>
+
+      {cameraOpen && day?.preview_available && (
+        <CameraPreviewCard
+          showOverlays={showOverlays}
+          onToggleOverlays={toggleOverlays}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
+      </div>
 
       {/* Bottom band: Pie (left) + Unified 2x2 BAN sheet (right) */}
       <div className="grid min-h-0 flex-1 grid-cols-2 gap-3 sm:gap-4">

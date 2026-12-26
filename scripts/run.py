@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from accountability.db import DEFAULT_DB_PATH
+from accountability.preview import LivePreviewHub
 from accountability.zones import DEFAULT_ZONES_PATH
 from scripts.dashboard import DIST_DIR, create_server
 from scripts.track import DEFAULT_REF_PATH, run_tracker
@@ -75,6 +76,8 @@ def main() -> None:
         action="store_true",
         help="Also store every raw poll in the observations table.",
     )
+    parser.add_argument("--preview-fps", type=float, default=15.0, help="Target FPS for live dashboard preview.")
+    parser.add_argument("--preview-width", type=int, default=640, help="Width (px) for live dashboard preview.")
     parser.add_argument("--host", default="127.0.0.1", help="Dashboard bind address.")
     parser.add_argument("--port", type=int, default=8765, help="Dashboard port.")
     parser.add_argument("--no-open", action="store_true", help="Do not auto-open browser tab.")
@@ -92,8 +95,14 @@ def main() -> None:
             "Run `cd dashboard; npm install; npm run build; cd ..` for the shadcn UI."
         )
 
+    preview_hub = LivePreviewHub(fps=args.preview_fps, target_width=args.preview_width)
     try:
-        server = create_server(host=args.host, port=args.port, db_path=args.db)
+        server = create_server(
+            host=args.host,
+            port=args.port,
+            db_path=args.db,
+            preview_hub=preview_hub,
+        )
     except OSError as exc:
         raise SystemExit(
             f"Could not start dashboard on {args.host}:{args.port} ({exc}). "
@@ -124,9 +133,11 @@ def main() -> None:
             model_name=args.model,
             imgsz=args.imgsz,
             preview=False,
+            preview_hub=preview_hub,
             log_observations=args.log_observations,
         )
     finally:
+        preview_hub.close()
         server.shutdown()
         server.server_close()
         print("Dashboard stopped.")

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from accountability.db import DEFAULT_DB_PATH, AccountabilityDB
+from accountability.preview import LivePreviewHub
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -33,7 +34,11 @@ def _parse_day(value: str | None) -> date:
     return date.fromisoformat(value)
 
 
-def make_handler(db_path: Path, static_dir: Path = DIST_DIR) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    db_path: Path,
+    static_dir: Path = DIST_DIR,
+    preview_hub: LivePreviewHub | None = None,
+) -> type[BaseHTTPRequestHandler]:
     resolved_static = static_dir.resolve()
 
     class DashboardHandler(BaseHTTPRequestHandler):
@@ -112,8 +117,51 @@ def make_handler(db_path: Path, static_dir: Path = DIST_DIR) -> type[BaseHTTPReq
                         "sessions": sessions,
                         "current": current,
                         "allowed_states": list(ALLOWED_STATES),
+                        "preview_available": preview_hub is not None,
                     },
                 )
+                return
+
+            if parsed.path == "/api/preview/stream":
+                if preview_hub is None:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"detail": "Live preview unavailable (tracker not attached)."},
+                    )
+                    return
+
+                overlay_param = qs.get("overlay", ["0"])[0].lower()
+                show_overlay = overlay_param in ("1", "true", "yes")
+
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                last_seq = 0
+                with preview_hub.subscribe(overlay=show_overlay):
+                    while not preview_hub.is_closed:
+                        seq, jpeg = preview_hub.wait_for_frame(
+                            last_seq, overlay=show_overlay, timeout=1.0
+                        )
+                        if jpeg is None:
+                            continue
+                        last_seq = seq
+                        header = (
+                            f"--frame\r\n"
+                            f"Content-Type: image/jpeg\r\n"
+                            f"Content-Length: {len(jpeg)}\r\n"
+                            f"\r\n"
+                        ).encode("ascii")
+                        try:
+                            self.wfile.write(header)
+                            self.wfile.write(jpeg)
+                            self.wfile.write(b"\r\n")
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            break
                 return
 
             if parsed.path == "/api/trends":
@@ -214,8 +262,9 @@ def create_server(
     port: int = 8765,
     db_path: Path = DEFAULT_DB_PATH,
     static_dir: Path = DIST_DIR,
+    preview_hub: LivePreviewHub | None = None,
 ) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(db_path, static_dir))
+    return ThreadingHTTPServer((host, port), make_handler(db_path, static_dir, preview_hub=preview_hub))
 
 
 def main() -> None:

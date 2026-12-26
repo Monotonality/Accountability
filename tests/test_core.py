@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.request import urlopen
 
 import numpy as np
 
@@ -16,6 +18,7 @@ from accountability.occupancy import (
     polygon_bbox,
     zones_overlap_warning,
 )
+from accountability.preview import LivePreviewHub, PreviewOverlayState, draw_overlay
 from accountability.state_machine import StateDebouncer
 from accountability.zones import (
     Detection,
@@ -23,6 +26,7 @@ from accountability.zones import (
     classify_frame,
     point_in_polygon,
 )
+from scripts.dashboard import create_server
 
 
 ACTIVE_POLY = [(0.05, 0.20), (0.45, 0.20), (0.45, 0.85), (0.05, 0.85)]
@@ -196,6 +200,91 @@ class OccupancyTests(unittest.TestCase):
         occupied = empty.copy()
         occupied[60:150, 190:290] = 35
         self.assertGreater(ref.change_score(occupied), 0.25)
+
+
+class PreviewHubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = ZoneConfig(
+            zones={"active": ACTIVE_POLY, "idle": IDLE_POLY},
+            confidence_thresholds={"default": 0.40, "idle": 0.25},
+            outside_state="away",
+        )
+        self.frame = np.full((360, 640, 3), 80, dtype=np.uint8)
+        self.overlay_state = PreviewOverlayState(
+            config=self.config,
+            detections=(Detection(0.15, 0.25, 0.35, 0.80, confidence=0.88),),
+            winning_det=Detection(0.15, 0.25, 0.35, 0.80, confidence=0.88),
+            raw_state="active",
+            raw_source="yolo",
+            confirmed_state="active",
+            idle_occ=0.04,
+            idle_occ_threshold=0.18,
+        )
+
+    def test_draw_overlay_changes_pixels_and_preserves_shape(self) -> None:
+        out = draw_overlay(self.frame, self.overlay_state)
+        self.assertEqual(out.shape, self.frame.shape)
+        self.assertFalse(np.array_equal(out, self.frame))
+
+    def test_idle_hub_skips_encoding_and_streams_only_when_subscribed(self) -> None:
+        hub = LivePreviewHub(fps=15.0, target_width=320)
+        self.assertFalse(hub.has_clients)
+        hub.set_overlay_state(self.overlay_state)
+
+        # Publishing with no viewers should not store encoded frames.
+        hub.publish_frame(self.frame)
+        seq, data = hub.wait_for_frame(0, overlay=False, timeout=0.01)
+        self.assertEqual(seq, 0)
+        self.assertIsNone(data)
+
+        with hub.subscribe(overlay=True):
+            self.assertTrue(hub.has_clients)
+            hub.publish_frame(self.frame)
+            seq_ov, data_ov = hub.wait_for_frame(0, overlay=True, timeout=0.2)
+            self.assertEqual(seq_ov, 1)
+            self.assertIsNotNone(data_ov)
+            self.assertTrue(data_ov.startswith(b"\xff\xd8"))  # JPEG SOI marker
+
+            # Raw stream was not requested so it stays unencoded.
+            seq_raw, data_raw = hub.wait_for_frame(0, overlay=False, timeout=0.01)
+            self.assertEqual(seq_raw, 0)
+            self.assertIsNone(data_raw)
+
+        self.assertFalse(hub.has_clients)
+        hub.close()
+
+    def test_mjpeg_endpoint_serves_frames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "preview.db"
+            hub = LivePreviewHub(fps=15.0, target_width=320)
+            hub.set_overlay_state(self.overlay_state)
+            server = create_server(host="127.0.0.1", port=0, db_path=db_path, preview_hub=hub)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_port
+
+            def publisher() -> None:
+                if hub.wait_for_clients(timeout=2.0):
+                    hub.publish_frame(self.frame)
+
+            pub_thread = threading.Thread(target=publisher, daemon=True)
+            pub_thread.start()
+
+            try:
+                url = f"http://127.0.0.1:{port}/api/preview/stream?overlay=1"
+                with urlopen(url, timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("multipart/x-mixed-replace", resp.headers.get("Content-Type", ""))
+                    chunk = resp.read(256)
+                    self.assertIn(b"--frame\r\n", chunk)
+                    self.assertIn(b"Content-Type: image/jpeg", chunk)
+                    self.assertIn(b"\xff\xd8", chunk)
+                    hub.close()
+            finally:
+                hub.close()
+                pub_thread.join(timeout=1.0)
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

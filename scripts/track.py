@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from accountability.occupancy import (
     polygon_bbox,
     zones_overlap_warning,
 )
+from accountability.preview import LivePreviewHub, PreviewOverlayState
 from accountability.state_machine import StateDebouncer
 from accountability.zones import (
     DEFAULT_ZONES_PATH,
@@ -188,6 +190,7 @@ def run_tracker(
     model_name: str = "yolo11n.pt",
     imgsz: int = 640,
     preview: bool = False,
+    preview_hub: LivePreviewHub | None = None,
     log_observations: bool = False,
 ) -> None:
     """Run the webcam zone tracker loop until interrupted."""
@@ -216,7 +219,11 @@ def run_tracker(
     detector = PersonDetector(model_name=model_name, imgsz=imgsz)
 
     # Display boxes slightly below the active threshold in preview so tuning is easy.
-    detect_floor = max(0.05, min(config.min_confidence, 0.10)) if preview else config.min_confidence
+    detect_floor = (
+        max(0.05, min(config.min_confidence, 0.10))
+        if (preview or preview_hub is not None)
+        else config.min_confidence
+    )
 
     win_name = "Accountability - Zone Tracker"
     if preview:
@@ -240,12 +247,70 @@ def run_tracker(
             if closed_stale:
                 print(f"Closed {closed_stale} stale session(s) from a previous run.")
 
+            cam_lock = threading.Lock()
+            latest_frame_lock = threading.Lock()
+            latest_frame: np.ndarray | None = None
+            latest_frame_ts = 0.0
+            stop_capture = threading.Event()
+            capture_thread: threading.Thread | None = None
+
+            if preview_hub is not None:
+                preview_hub.set_overlay_state(
+                    PreviewOverlayState(
+                        config=config,
+                        detections=(),
+                        winning_det=None,
+                        raw_state=config.outside_state,
+                        raw_source="init",
+                        confirmed_state=debouncer.current_state,
+                        idle_occ=None,
+                        idle_occ_threshold=idle_occ_threshold,
+                        confirm_count=confirm_count,
+                    )
+                )
+
+                def _live_capture_loop() -> None:
+                    nonlocal latest_frame, latest_frame_ts
+                    was_active = False
+                    while not stop_capture.is_set() and not preview_hub.is_closed:
+                        if not preview_hub.wait_for_clients(timeout=0.3):
+                            was_active = False
+                            continue
+                        t0 = time.monotonic()
+                        flush = 1 if not was_active else 0
+                        was_active = True
+                        try:
+                            with cam_lock:
+                                captured = cam.read(flush_frames=flush)
+                        except RuntimeError:
+                            stop_capture.wait(0.05)
+                            continue
+                        with latest_frame_lock:
+                            latest_frame = captured
+                            latest_frame_ts = time.monotonic()
+                        preview_hub.publish_frame(captured)
+                        rem = preview_hub.frame_interval - (time.monotonic() - t0)
+                        if rem > 0:
+                            stop_capture.wait(rem)
+
+                capture_thread = threading.Thread(
+                    target=_live_capture_loop, name="live-preview-capture", daemon=True
+                )
+                capture_thread.start()
+
             try:
                 while True:
                     loop_start = time.monotonic()
                     now = datetime.now().astimezone()
 
-                    frame = cam.read(flush_frames=1 if interval >= 1.0 else 0)
+                    frame: np.ndarray | None = None
+                    if preview_hub is not None:
+                        with latest_frame_lock:
+                            if latest_frame is not None and (time.monotonic() - latest_frame_ts) < 0.25:
+                                frame = latest_frame.copy()
+                    if frame is None:
+                        with cam_lock:
+                            frame = cam.read(flush_frames=1 if interval >= 1.0 else 0)
                     detections = detector.detect(frame, min_confidence=detect_floor)
 
                     # Zoomed ROI pass improves detection for horizontal/blanketed people far from center.
@@ -268,6 +333,24 @@ def run_tracker(
                             raw_source = f"occ:{idle_occ:.2f}"
 
                     transition = debouncer.update(raw_state, now)
+
+                    if preview_hub is not None:
+                        preview_hub.set_overlay_state(
+                            PreviewOverlayState(
+                                config=config,
+                                detections=tuple(detections),
+                                winning_det=winning_det,
+                                raw_state=raw_state,
+                                raw_source=raw_source,
+                                confirmed_state=debouncer.current_state,
+                                idle_occ=idle_occ,
+                                idle_occ_threshold=idle_occ_threshold,
+                                pending_state=debouncer.pending_state,
+                                pending_count=debouncer.pending_count,
+                                confirm_count=debouncer.confirm_count,
+                                updated_at=now,
+                            )
+                        )
 
                     if transition is not None:
                         db.start_session(transition.new_state, now)
@@ -336,6 +419,11 @@ def run_tracker(
             except KeyboardInterrupt:
                 print("\nStopping tracker...")
             finally:
+                stop_capture.set()
+                if preview_hub is not None:
+                    preview_hub.close()
+                if capture_thread is not None:
+                    capture_thread.join(timeout=2.0)
                 db.close_open_sessions(datetime.now().astimezone())
                 print_daily_summary(db)
     finally:
