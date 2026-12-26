@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type SyntheticEvent } from "react"
 import { Layers, RotateCcw, Video, VideoOff, X } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, XAxis, YAxis } from "recharts"
 
@@ -132,7 +132,7 @@ function MjpegStreamImage({
 }: {
   src: string
   alt: string
-  onLoad: () => void
+  onLoad: (e: SyntheticEvent<HTMLImageElement>) => void
   onError: () => void
   visible: boolean
 }) {
@@ -171,9 +171,12 @@ function CameraPreviewCard({
   onToggleOverlays: () => void
   onClose: () => void
 }) {
+  const frameRef = useRef<HTMLDivElement | null>(null)
   const [retryToken, setRetryToken] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [errored, setErrored] = useState(false)
+  const [aspectRatio, setAspectRatio] = useState(16 / 9)
+  const [videoWidth, setVideoWidth] = useState<number | null>(null)
 
   const streamUrl = `/api/preview/stream?overlay=${showOverlays ? 1 : 0}&r=${retryToken}`
 
@@ -182,13 +185,30 @@ function CameraPreviewCard({
     setErrored(false)
   }, [streamUrl])
 
+  useEffect(() => {
+    const el = frameRef.current
+    if (!el) return
+
+    const update = () => {
+      const h = el.getBoundingClientRect().height
+      if (h > 0) {
+        setVideoWidth(Math.round(h * aspectRatio))
+      }
+    }
+
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [aspectRatio])
+
   return (
     <Card
       role="region"
       aria-label="Live camera preview"
-      className="h-full min-h-0 min-w-0 overflow-hidden"
+      className="h-full min-h-0 max-w-[50%] shrink-0 overflow-hidden"
     >
-      <CardHeader className="shrink-0 items-center pb-2.5">
+      <CardHeader className="shrink-0 items-center gap-3 px-4 pt-4 pb-2.5">
         <div className="flex items-center gap-2">
           <span
             className="h-2 w-2 rounded-full"
@@ -231,13 +251,24 @@ function CameraPreviewCard({
         </div>
       </CardHeader>
 
-      <CardContent className="min-h-0 flex-1 pt-0 pb-4">
-        <div className="relative h-full w-full overflow-hidden rounded-md bg-black">
+      <CardContent className="min-h-0 flex-1 px-4 pt-0 pb-4">
+        <div
+          ref={frameRef}
+          style={{
+            width: videoWidth ? `${videoWidth}px` : undefined,
+            aspectRatio,
+          }}
+          className="relative h-full max-w-full overflow-hidden rounded-md bg-black"
+        >
           <MjpegStreamImage
             key={streamUrl}
             src={streamUrl}
             alt={showOverlays ? "Live camera feed with detection overlays" : "Live camera feed"}
-            onLoad={() => {
+            onLoad={(e) => {
+              const { naturalWidth, naturalHeight } = e.currentTarget
+              if (naturalWidth > 0 && naturalHeight > 0) {
+                setAspectRatio(naturalWidth / naturalHeight)
+              }
               setLoaded(true)
               setErrored(false)
             }}
@@ -455,12 +486,8 @@ export default function App() {
       </header>
 
       {/* Top band: 7-day stacked column chart (+ collapsible camera preview) */}
-      <div
-        className={`grid min-h-0 flex-[1.15] gap-3 sm:gap-4 ${
-          cameraOpen && day?.preview_available ? "grid-cols-2" : "grid-cols-1"
-        }`}
-      >
-      <Card className="h-full min-h-0 min-w-0">
+      <div className="flex min-h-0 flex-[1.15] gap-3 sm:gap-4">
+      <Card className="h-full min-h-0 min-w-0 flex-1">
         <CardHeader className="shrink-0">
           <div className="flex items-baseline gap-2.5">
             <CardTitle>Last 7 days</CardTitle>
